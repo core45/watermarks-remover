@@ -48,13 +48,16 @@ python3 install_skill.py --skill remove-ai-marks --target claude-code
 | Claude Code (project) | `--target claude-project --project-dir PATH` | `PATH/.claude/skills/<skill>` |
 | Codex (personal) | `--target codex` | `~/.agents/skills/<skill>` |
 | Codex (project) | `--target codex-project --project-dir PATH` | `PATH/.agents/skills/<skill>` |
+| OpenCode (personal) | `--target opencode` | `~/.config/opencode/skills/<skill>` (honors `OPENCODE_CONFIG_DIR` and `XDG_CONFIG_HOME`; override with `--opencode-config`) |
+| OpenCode (project) | `--target opencode-project --project-dir PATH` | `PATH/.opencode/skills/<skill>` |
 | Cowork, claude.ai, cloud sessions, routines | `--target cowork` | `dist/<skill>.zip` to upload under **Customize → Skills** |
 | Cursor | `--target cursor` (default) | `~/.cursor/skills/<skill>` |
 
 Shipped skills: `remove-ai-marks` (full, service-backed) and
 `clean-user-facing-text` (text only, self-contained). `--list` prints them.
 Existing installations are preserved unless you pass `--force`; replacement is
-staged first and the previous install is kept as a uniquely named backup.
+staged first and the previous install is kept as a uniquely named backup under
+the host configuration's `.skill-backups/` directory, outside skill discovery.
 `--link` symlinks this checkout instead of copying, so edits are picked up
 live. On Windows, use `py install_skill.py ...`; the `install-skill.sh` wrapper
 is provided for macOS/Linux shells.
@@ -208,6 +211,31 @@ lists what it loaded. Invoke with `/remove-ai-marks` or ask to “strip AI
 watermarks / C2PA / Claude marks / SynthID-class text.” A project install is
 also what [cloud sessions](https://code.claude.com/docs/en/cloud-environments)
 read, since they clone the repository and load its `.claude/skills/`.
+
+### OpenCode
+
+```bash
+# Personal — available in all your projects
+python3 install_skill.py --skill remove-ai-marks --target opencode
+# or: make install-opencode-skill
+
+# Project — commit .opencode/skills/ to share it with the repo
+python3 install_skill.py --skill remove-ai-marks --target opencode-project \
+  --project-dir /path/to/project
+# or: make install-opencode-project-skill PROJECT=/path/to/project
+```
+
+OpenCode reads personal skills from `~/.config/opencode/skills` (or the
+`skills` directory below `$OPENCODE_CONFIG_DIR` / `$XDG_CONFIG_HOME/opencode`)
+and project skills from `.opencode/skills` in the working directory and its
+parents. `--opencode-config` takes precedence over the environment. Start a new
+session if a freshly installed skill does not appear. The skill format is the
+same `SKILL.md` frontmatter spec, so no conversion is needed.
+
+Older releases installed into the singular `skill` directory, which OpenCode
+also supports. The installer detects that legacy location, warns, and updates
+it in place instead of creating a duplicate skill ID. If both singular and
+plural copies already exist, it refuses to update until one is removed.
 
 ### Cowork (and claude.ai, cloud sessions, routines)
 

@@ -1,8 +1,9 @@
-"""Installer coverage for the Claude Code, Codex, Cowork, and Cursor targets."""
+"""Installer coverage for the Claude Code, Codex, Cowork, Cursor, and OpenCode targets."""
 
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import sys
 import zipfile
@@ -20,7 +21,12 @@ SKILLS = ("clean-user-facing-text", "remove-ai-marks")
 
 def _run(home: Path, *args: str, check: bool = True, extra_env: dict[str, str] | None = None):
     env = os.environ.copy()
-    for key in ("CURSOR_HOME", "CLAUDE_CONFIG_DIR"):
+    for key in (
+        "CURSOR_HOME",
+        "CLAUDE_CONFIG_DIR",
+        "XDG_CONFIG_HOME",
+        "OPENCODE_CONFIG_DIR",
+    ):
         env.pop(key, None)
     env.update({"HOME": str(home), "USERPROFILE": str(home)})
     env.update(extra_env or {})
@@ -106,6 +112,32 @@ def test_validate_rejects_oversized_description(tmp_path):
         install_skill.validate_skill(skill)
 
 
+def test_resolve_skill_rejects_paths_outside_the_shipped_skills(tmp_path):
+    external = _write_skill(
+        tmp_path / "external-skill",
+        "name: external-skill\ndescription: External.",
+    )
+    traversing = os.path.relpath(external, install_skill.SKILLS_DIR)
+
+    for value in (str(external), traversing):
+        with pytest.raises(install_skill.SkillError, match="unknown skill"):
+            install_skill.resolve_skill(value)
+
+
+def test_validate_rejects_symlinks_that_can_escape_the_skill(tmp_path):
+    skill = _write_skill(tmp_path / "demo-skill", "name: demo-skill\ndescription: Demo.")
+    outside = tmp_path / "outside.txt"
+    outside.write_text("private", encoding="utf-8")
+
+    try:
+        (skill / "outside.txt").symlink_to(outside)
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks are not available for this user")
+
+    with pytest.raises(install_skill.SkillError, match="symlink"):
+        install_skill.validate_skill(skill)
+
+
 def test_folded_description_is_joined_into_one_line():
     fields = install_skill.parse_frontmatter(
         "---\nname: demo\ndescription: >\n  first line\n  second line\n---\n"
@@ -159,10 +191,13 @@ def test_claude_code_force_backs_up_and_replaces(tmp_path):
 
     _run(tmp_path, "--skill", "remove-ai-marks", "--target", "claude-code", "--force")
 
-    backups = list(destination.parent.glob("remove-ai-marks.backup.*"))
+    backups = list(
+        (destination.parent.parent / ".skill-backups").glob("remove-ai-marks.backup.*")
+    )
     assert len(backups) == 1
     assert (backups[0] / "old").read_text(encoding="utf-8") == "old"
     assert (destination / "SKILL.md").is_file()
+    assert not list(destination.parent.glob("remove-ai-marks.backup.*"))
 
 
 def test_claude_project_target_installs_into_project_directory(tmp_path):
@@ -227,7 +262,7 @@ def test_codex_force_backs_up_existing_skill(tmp_path, target, skill):
 
     _run(tmp_path, "--skill", skill, "--target", target, *args, "--force")
 
-    backups = list(destination.parent.glob(f"{skill}.backup.*"))
+    backups = list((destination.parent.parent / ".skill-backups").glob(f"{skill}.backup.*"))
     assert len(backups) == 1
     assert (backups[0] / "old").read_text(encoding="utf-8") == "old"
     assert (destination / "SKILL.md").is_file()
@@ -248,11 +283,229 @@ def test_codex_targets_link_repository_skill(tmp_path, target, skill):
 
     root = project if target == "codex-project" else tmp_path
     destination = root / ".agents" / "skills" / skill
-    backups = list(destination.parent.glob(f"{skill}.backup.*"))
+    backups = list((destination.parent.parent / ".skill-backups").glob(f"{skill}.backup.*"))
     assert len(backups) == 1
     assert (backups[0] / "SKILL.md").is_file()
     assert destination.is_symlink()
     assert destination.resolve() == (ROOT / "skills" / skill).resolve()
+
+
+# --------------------------------------------------------------------------
+# OpenCode
+# --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("skill", SKILLS)
+def test_opencode_target_installs_into_config_dir(tmp_path, skill):
+    _run(tmp_path, "--skill", skill, "--target", "opencode")
+
+    assert (tmp_path / ".config" / "opencode" / "skills" / skill / "SKILL.md").is_file()
+
+
+def test_opencode_target_honours_xdg_config_home(tmp_path):
+    config_home = tmp_path / "xdg"
+
+    _run(
+        tmp_path,
+        "--skill",
+        "remove-ai-marks",
+        "--target",
+        "opencode",
+        extra_env={"XDG_CONFIG_HOME": str(config_home)},
+    )
+
+    assert (config_home / "opencode" / "skills" / "remove-ai-marks" / "SKILL.md").is_file()
+
+
+def test_opencode_target_honours_opencode_config_dir(tmp_path):
+    config_dir = tmp_path / "opencode-config"
+
+    _run(
+        tmp_path,
+        "--skill",
+        "remove-ai-marks",
+        "--target",
+        "opencode",
+        extra_env={"OPENCODE_CONFIG_DIR": str(config_dir)},
+    )
+
+    assert (config_dir / "skills" / "remove-ai-marks" / "SKILL.md").is_file()
+
+
+def test_opencode_target_honours_opencode_config_flag(tmp_path):
+    config_dir = tmp_path / "elsewhere"
+    env_config_dir = tmp_path / "from-environment"
+
+    _run(
+        tmp_path,
+        "--skill",
+        "remove-ai-marks",
+        "--target",
+        "opencode",
+        "--opencode-config",
+        str(config_dir),
+        extra_env={"OPENCODE_CONFIG_DIR": str(env_config_dir)},
+    )
+
+    assert (config_dir / "skills" / "remove-ai-marks" / "SKILL.md").is_file()
+    assert not env_config_dir.exists()
+
+
+def test_opencode_project_target_installs_into_project_directory(tmp_path):
+    project = tmp_path / "repo"
+
+    _run(
+        tmp_path,
+        "--skill",
+        "remove-ai-marks",
+        "--target",
+        "opencode-project",
+        "--project-dir",
+        str(project),
+    )
+
+    assert (project / ".opencode" / "skills" / "remove-ai-marks" / "SKILL.md").is_file()
+
+
+def test_opencode_legacy_install_is_reported_without_creating_a_duplicate(tmp_path):
+    legacy = _write_skill(
+        tmp_path / ".config" / "opencode" / "skill" / "remove-ai-marks",
+        "name: remove-ai-marks\ndescription: Existing.",
+    )
+
+    result = _run(
+        tmp_path,
+        "--skill",
+        "remove-ai-marks",
+        "--target",
+        "opencode",
+        check=False,
+    )
+
+    assert result.returncode == 1
+    assert "legacy OpenCode installation" in result.stderr
+    assert (legacy / "SKILL.md").is_file()
+    assert not (tmp_path / ".config" / "opencode" / "skills").exists()
+
+
+def test_opencode_force_updates_a_legacy_install_in_place(tmp_path):
+    legacy = _write_skill(
+        tmp_path / ".config" / "opencode" / "skill" / "remove-ai-marks",
+        "name: remove-ai-marks\ndescription: Existing.",
+    )
+
+    result = _run(
+        tmp_path,
+        "--skill",
+        "remove-ai-marks",
+        "--target",
+        "opencode",
+        "--force",
+    )
+
+    assert "legacy OpenCode installation" in result.stderr
+    assert (legacy / "SKILL.md").read_bytes() == (
+        ROOT / "skills" / "remove-ai-marks" / "SKILL.md"
+    ).read_bytes()
+    backups = list(
+        (legacy.parent.parent / ".skill-backups").glob("remove-ai-marks.backup.*")
+    )
+    assert len(backups) == 1
+    assert not list(legacy.parent.glob("remove-ai-marks.backup.*"))
+    assert not (tmp_path / ".config" / "opencode" / "skills").exists()
+
+
+def test_opencode_refuses_to_update_when_legacy_and_canonical_copies_both_exist(tmp_path):
+    legacy = _write_skill(
+        tmp_path / ".config" / "opencode" / "skill" / "remove-ai-marks",
+        "name: remove-ai-marks\ndescription: Legacy.",
+    )
+    canonical = _write_skill(
+        tmp_path / ".config" / "opencode" / "skills" / "remove-ai-marks",
+        "name: remove-ai-marks\ndescription: Canonical.",
+    )
+
+    result = _run(
+        tmp_path,
+        "--skill",
+        "remove-ai-marks",
+        "--target",
+        "opencode",
+        "--force",
+        check=False,
+    )
+
+    assert result.returncode == 2
+    assert "both legacy and canonical" in result.stderr
+    assert (legacy / "SKILL.md").is_file()
+    assert (canonical / "SKILL.md").is_file()
+
+
+def test_opencode_project_force_updates_a_legacy_install_in_place(tmp_path):
+    project = tmp_path / "repo"
+    legacy = _write_skill(
+        project / ".opencode" / "skill" / "remove-ai-marks",
+        "name: remove-ai-marks\ndescription: Existing.",
+    )
+
+    result = _run(
+        tmp_path,
+        "--skill",
+        "remove-ai-marks",
+        "--target",
+        "opencode-project",
+        "--project-dir",
+        str(project),
+        "--force",
+    )
+
+    assert "legacy OpenCode installation" in result.stderr
+    assert (legacy / "SKILL.md").is_file()
+    assert not (project / ".opencode" / "skills").exists()
+
+
+@pytest.mark.skipif(shutil.which("make") is None, reason="make is not installed")
+def test_make_opencode_project_target_handles_project_path_with_spaces(tmp_path):
+    project = tmp_path / "repo with spaces"
+
+    subprocess.run(
+        [
+            shutil.which("make"),
+            "install-opencode-project-skill",
+            f"PROJECT={project}",
+            f"PYTHON={sys.executable}",
+        ],
+        cwd=ROOT,
+        text=True,
+        capture_output=True,
+        check=True,
+    )
+
+    assert (project / ".opencode" / "skills" / "remove-ai-marks" / "SKILL.md").is_file()
+
+
+@pytest.mark.skipif(
+    shutil.which("make") is None or os.name == "nt",
+    reason="requires a POSIX make environment",
+)
+def test_make_opencode_project_target_does_not_execute_project_value(tmp_path):
+    marker = tmp_path / "injected"
+    project = f"{tmp_path / 'repo'}; touch {marker}"
+
+    subprocess.run(
+        [
+            shutil.which("make"),
+            "install-opencode-project-skill",
+            f"PROJECT={project}",
+            f"PYTHON={sys.executable}",
+        ],
+        cwd=ROOT,
+        text=True,
+        capture_output=True,
+        check=True,
+    )
+
+    assert not marker.exists()
 
 
 # --------------------------------------------------------------------------

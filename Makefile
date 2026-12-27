@@ -6,6 +6,7 @@
 	docker-core-build docker-core-help serve compose-up compose-up-heavy compose-check \
 	install-skill install-claude-code-skill install-claude-code-text-skill \
 	install-claude-project-skill package-cowork-skill package-cowork-text-skill \
+	install-opencode-skill install-opencode-text-skill install-opencode-project-skill \
 	install-cursor-text-skill plugin-validate clean
 
 SCRIPTS := service/scripts
@@ -177,7 +178,19 @@ install-claude-code-text-skill:
 # Claude Code: project skills (<PROJECT>/.claude/skills), shared via the repo.
 install-claude-project-skill:
 	$(PYTHON) install_skill.py --skill remove-ai-marks --target claude-project \
-	  --project-dir $(or $(PROJECT),$(CURDIR))
+	  --project-dir "$(or $(PROJECT),$(CURDIR))"
+
+# OpenCode: personal skills (~/.config/opencode/skills), available everywhere.
+install-opencode-skill:
+	$(PYTHON) install_skill.py --skill remove-ai-marks --target opencode
+
+install-opencode-text-skill:
+	$(PYTHON) install_skill.py --skill clean-user-facing-text --target opencode
+
+# OpenCode: project skills (<PROJECT>/.opencode/skills), shared via the repo.
+install-opencode-project-skill:
+	$(PYTHON) install_skill.py --skill remove-ai-marks --target opencode-project \
+	  --project-dir "$(or $(PROJECT),$(CURDIR))"
 
 # Cowork / cloud sessions load skills enabled for the claude.ai account, so
 # build an upload bundle for Customize > Skills instead of writing to a dir.

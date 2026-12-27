@@ -127,10 +127,13 @@ def test_installer_force_creates_backup_and_replaces(tmp_path):
 
     _run_installer(tmp_path, "--force")
 
-    backups = list(destination.parent.glob(f"{SKILL.name}.backup.*"))
+    backups = list(
+        (destination.parent.parent / ".skill-backups").glob(f"{SKILL.name}.backup.*")
+    )
     assert len(backups) == 1
     assert (backups[0] / "old").read_text(encoding="utf-8") == "old"
     assert (destination / "SKILL.md").is_file()
+    assert not list(destination.parent.glob(f"{SKILL.name}.backup.*"))
 
 
 def test_vendored_scripts_are_identical_to_service():

@@ -7,6 +7,8 @@ Targets:
   claude-project  <project>/.claude/skills/<skill>    (one repository)
   codex           ~/.agents/skills/<skill>            (personal, all projects)
   codex-project   <project>/.agents/skills/<skill>    (one repository)
+  opencode        ~/.config/opencode/skills/<skill>   (personal, honors OpenCode/XDG config)
+  opencode-project <project>/.opencode/skills/<skill> (one repository)
   cowork          <skill>.zip to upload in Customize > Skills
   cursor          ~/.cursor/skills/<skill>            (default, historical)
 
@@ -132,6 +134,12 @@ def _normalized(name: str) -> str:
 
 def validate_skill(source: Path) -> dict[str, str]:
     """Check a skill directory against the Agent Skills spec. Returns fields."""
+    if source.is_symlink():
+        raise SkillError(f"skill directory must not be a symlink: {source}")
+    for path in source.rglob("*"):
+        if path.is_symlink():
+            raise SkillError(f"skill must not contain symlinks: {path.relative_to(source)}")
+
     skill_md = source / "SKILL.md"
     if not skill_md.is_file():
         raise SkillError(f"missing SKILL.md in {source}")
@@ -173,9 +181,10 @@ def validate_skill(source: Path) -> dict[str, str]:
 
 
 def resolve_skill(name: str) -> Path:
+    skills = available_skills()
+    if name not in skills:
+        raise SkillError(f"unknown skill {name!r}; available: {', '.join(skills)}")
     source = SKILLS_DIR / name
-    if not (source / "SKILL.md").is_file():
-        raise SkillError(f"unknown skill {name!r}; available: {', '.join(available_skills())}")
     return source
 
 
@@ -194,7 +203,7 @@ def skill_files(source: Path) -> list[Path]:
 
 
 # --------------------------------------------------------------------------
-# directory installs (Claude Code, Codex, Cursor)
+# directory installs (Claude Code, Codex, Cursor, OpenCode)
 # --------------------------------------------------------------------------
 
 
@@ -221,7 +230,12 @@ def _stage(source: Path, skills_dir: Path) -> tuple[Path, Path]:
 
 
 def _backup_name(destination: Path) -> Path:
-    return destination.with_name(f"{destination.name}.backup.{uuid.uuid4().hex[:12]}")
+    # Keep backups outside the host's scanned skills directory. Hosts such as
+    # OpenCode recursively discover SKILL.md files and would otherwise load a
+    # sibling backup as a second copy of the installed skill.
+    backup_dir = destination.parent.parent / ".skill-backups"
+    backup_dir.mkdir(parents=True, exist_ok=True)
+    return backup_dir / f"{destination.name}.backup.{uuid.uuid4().hex[:12]}"
 
 
 def install_directory(
@@ -330,7 +344,35 @@ def destination_for(args: argparse.Namespace, skill: str) -> Path:
     if args.target == "codex-project":
         project = Path(args.project_dir or Path.cwd()).expanduser().resolve()
         return project / ".agents" / "skills" / skill
+    if args.target == "opencode":
+        default_config = _home(None, "XDG_CONFIG_HOME", home / ".config") / "opencode"
+        config = _home(args.opencode_config, "OPENCODE_CONFIG_DIR", default_config)
+        return config / "skills" / skill
+    if args.target == "opencode-project":
+        project = Path(args.project_dir or Path.cwd()).expanduser().resolve()
+        return project / ".opencode" / "skills" / skill
     raise SkillError(f"target {args.target} does not install into a directory")
+
+
+def existing_opencode_destination(canonical: Path, skill: str) -> Path:
+    """Reuse a legacy singular-path install without creating a duplicate skill ID."""
+    legacy = canonical.parent.parent / "skill" / skill
+    canonical_present = _present(canonical)
+    legacy_present = _present(legacy)
+
+    if canonical_present and legacy_present:
+        raise SkillError(
+            "both legacy and canonical OpenCode installations exist: "
+            f"{legacy} and {canonical}. Remove one before updating."
+        )
+    if legacy_present:
+        print(
+            "warning: found legacy OpenCode installation at "
+            f"{legacy}; using it to avoid creating a duplicate at {canonical}",
+            file=sys.stderr,
+        )
+        return legacy
+    return canonical
 
 
 HOST_HINTS = {
@@ -345,6 +387,14 @@ HOST_HINTS = {
     "codex": "Select the skill in Codex; restart Codex if it does not appear.",
     "codex-project": (
         "Open the project in Codex and select the skill; restart Codex if it does not appear."
+    ),
+    "opencode": (
+        "OpenCode reads personal skills from its configured skills directory. "
+        "Start a new session if the skill does not appear automatically."
+    ),
+    "opencode-project": (
+        "OpenCode loads project skills from .opencode/skills in the working directory "
+        "and its parents. Commit the directory to share it with the repository."
     ),
 }
 
@@ -362,7 +412,16 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--target",
         default=DEFAULT_TARGET,
-        choices=("cursor", "claude-code", "claude-project", "codex", "codex-project", "cowork"),
+        choices=(
+            "cursor",
+            "claude-code",
+            "claude-project",
+            "codex",
+            "codex-project",
+            "cowork",
+            "opencode",
+            "opencode-project",
+        ),
         help=f"Where to install (default: {DEFAULT_TARGET})",
     )
     parser.add_argument("--list", action="store_true", help="List available skills and exit")
@@ -379,8 +438,14 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--cursor-home", help="Override Cursor home (default: ~/.cursor)")
     parser.add_argument("--claude-home", help="Override Claude Code home (default: ~/.claude)")
     parser.add_argument(
+        "--opencode-config",
+        help="Override OpenCode config dir (default: $OPENCODE_CONFIG_DIR, then "
+        "$XDG_CONFIG_HOME/opencode or ~/.config/opencode)",
+    )
+    parser.add_argument(
         "--project-dir",
-        help="Project root for --target claude-project or codex-project (default: current directory)",
+        help="Project root for claude-project / codex-project / opencode-project "
+        "(default: current directory)",
     )
     parser.add_argument(
         "-o",
@@ -504,6 +569,8 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         destination = destination_for(args, args.skill)
+        if args.target in ("opencode", "opencode-project"):
+            destination = existing_opencode_destination(destination, args.skill)
     except SkillError as error:
         print(f"error: {error}", file=sys.stderr)
         return 2
@@ -517,6 +584,8 @@ def main(argv: list[str] | None = None) -> int:
         "claude-project": "Claude Code (project)",
         "codex": "Codex",
         "codex-project": "Codex (project)",
+        "opencode": "OpenCode",
+        "opencode-project": "OpenCode (project)",
     }[args.target]
     if backup is not None:
         print(f"{label}: backed up existing skill to {backup}")
